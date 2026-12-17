@@ -1,0 +1,11 @@
+# Fichiers compiles
+target/
+
+# IntelliJ
+.idea/
+*.iml
+out/
+
+# Divers
+HELP.md
+*.log
