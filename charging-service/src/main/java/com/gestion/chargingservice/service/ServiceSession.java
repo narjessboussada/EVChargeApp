@@ -1,11 +1,14 @@
 package com.gestion.chargingservice.service;
 
+import com.gestion.chargingservice.client.BorneDto;
+import com.gestion.chargingservice.client.StationClient;
 import com.gestion.chargingservice.config.RabbitConfig;
 import com.gestion.chargingservice.dto.DemarrerSessionRequest;
 import com.gestion.chargingservice.entities.SessionRecharge;
 import com.gestion.chargingservice.entities.StatutSession;
 import com.gestion.chargingservice.event.SessionTermineeEvent;
 import com.gestion.chargingservice.repository.SessionRepository;
+import feign.FeignException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.AmqpException;
@@ -25,13 +28,16 @@ public class ServiceSession implements IServiceSession {
     private final SessionRepository sessionRepository;
     private final IServiceVehicule serviceVehicule;
     private final RabbitTemplate rabbitTemplate;
+    private final StationClient stationClient;
 
     public ServiceSession(SessionRepository sessionRepository,
                           IServiceVehicule serviceVehicule,
-                          RabbitTemplate rabbitTemplate) {
+                          RabbitTemplate rabbitTemplate,
+                          StationClient stationClient) {
         this.sessionRepository = sessionRepository;
         this.serviceVehicule = serviceVehicule;
         this.rabbitTemplate = rabbitTemplate;
+        this.stationClient = stationClient;
     }
 
     @Override
@@ -46,16 +52,27 @@ public class ServiceSession implements IServiceSession {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cette borne est deja utilisee");
         }
 
-        // TODO (communication synchrone, OpenFeign) : verifier aupres de station-service
-        // que la borne existe et est DISPONIBLE, puis la passer a OCCUPEE.
+        // COMMUNICATION SYNCHRONE (OpenFeign) : la decision depend de la reponse de station-service
+        BorneDto borne = trouverBorne(demande.borneId());
+        if (!"DISPONIBLE".equals(borne.statut())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Borne non disponible (statut : " + borne.statut() + ")");
+        }
+        changerStatutBorne(demande.borneId(), "OCCUPEE");
 
-        SessionRecharge session = new SessionRecharge();
-        session.setUserId(userId);
-        session.setVehiculeId(demande.vehiculeId());
-        session.setBorneId(demande.borneId());
-        session.setDebut(LocalDateTime.now());
-        session.setStatut(StatutSession.EN_COURS);
-        return sessionRepository.save(session);
+        try {
+            SessionRecharge session = new SessionRecharge();
+            session.setUserId(userId);
+            session.setVehiculeId(demande.vehiculeId());
+            session.setBorneId(demande.borneId());
+            session.setDebut(LocalDateTime.now());
+            session.setStatut(StatutSession.EN_COURS);
+            return sessionRepository.save(session);
+        } catch (RuntimeException e) {
+            // L'enregistrement a echoue : on libere la borne pour ne pas la bloquer
+            libererBorne(demande.borneId());
+            throw e;
+        }
     }
 
     @Override
@@ -77,9 +94,10 @@ public class ServiceSession implements IServiceSession {
         session.setStatut(StatutSession.TERMINEE);
         SessionRecharge enregistree = sessionRepository.save(session);
 
-        // TODO (communication synchrone) : remettre la borne a DISPONIBLE.
+        // COMMUNICATION SYNCHRONE : la borne redevient disponible
+        libererBorne(session.getBorneId());
 
-        // COMMUNICATION ASYNCHRONE : on publie l'evenement, puis on repond sans attendre la facture
+        // COMMUNICATION ASYNCHRONE (RabbitMQ) : on publie l'evenement sans attendre la facture
         SessionTermineeEvent evenement = new SessionTermineeEvent(
                 enregistree.getId(), userId, email, energieKwh, session.getDebut().toString());
         try {
@@ -101,5 +119,34 @@ public class ServiceSession implements IServiceSession {
     @Override
     public List<SessionRecharge> toutes() {
         return sessionRepository.findAll();
+    }
+
+    // ----- Appels vers station-service -----
+
+    private BorneDto trouverBorne(int borneId) {
+        try {
+            return stationClient.trouverBorne(borneId);
+        } catch (FeignException.NotFound e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Borne introuvable : " + borneId);
+        } catch (FeignException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "station-service indisponible");
+        }
+    }
+
+    private void changerStatutBorne(int borneId, String statut) {
+        try {
+            stationClient.changerStatut(borneId, statut);
+        } catch (FeignException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Impossible de mettre a jour la borne");
+        }
+    }
+
+    // La session est deja terminee : un echec ici ne doit pas l'annuler, on le journalise
+    private void libererBorne(int borneId) {
+        try {
+            stationClient.changerStatut(borneId, "DISPONIBLE");
+        } catch (FeignException e) {
+            log.warn("Borne {} non remise a DISPONIBLE : {}", borneId, e.getMessage());
+        }
     }
 }
