@@ -1,9 +1,15 @@
 package com.gestion.chargingservice.service;
 
+import com.gestion.chargingservice.config.RabbitConfig;
 import com.gestion.chargingservice.dto.DemarrerSessionRequest;
 import com.gestion.chargingservice.entities.SessionRecharge;
 import com.gestion.chargingservice.entities.StatutSession;
+import com.gestion.chargingservice.event.SessionTermineeEvent;
 import com.gestion.chargingservice.repository.SessionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -14,12 +20,18 @@ import java.util.List;
 @Service
 public class ServiceSession implements IServiceSession {
 
+    private static final Logger log = LoggerFactory.getLogger(ServiceSession.class);
+
     private final SessionRepository sessionRepository;
     private final IServiceVehicule serviceVehicule;
+    private final RabbitTemplate rabbitTemplate;
 
-    public ServiceSession(SessionRepository sessionRepository, IServiceVehicule serviceVehicule) {
+    public ServiceSession(SessionRepository sessionRepository,
+                          IServiceVehicule serviceVehicule,
+                          RabbitTemplate rabbitTemplate) {
         this.sessionRepository = sessionRepository;
         this.serviceVehicule = serviceVehicule;
+        this.rabbitTemplate = rabbitTemplate;
     }
 
     @Override
@@ -47,7 +59,7 @@ public class ServiceSession implements IServiceSession {
     }
 
     @Override
-    public SessionRecharge terminer(int sessionId, int userId, double energieKwh) {
+    public SessionRecharge terminer(int sessionId, int userId, String email, double energieKwh) {
         SessionRecharge session = sessionRepository.findById(sessionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Session introuvable : " + sessionId));
         if (session.getUserId() != userId) {
@@ -66,9 +78,18 @@ public class ServiceSession implements IServiceSession {
         SessionRecharge enregistree = sessionRepository.save(session);
 
         // TODO (communication synchrone) : remettre la borne a DISPONIBLE.
-        // TODO (communication asynchrone, RabbitMQ) : publier SessionTermineeEvent
-        // pour que billing-service calcule la facture.
 
+        // COMMUNICATION ASYNCHRONE : on publie l'evenement, puis on repond sans attendre la facture
+        SessionTermineeEvent evenement = new SessionTermineeEvent(
+                enregistree.getId(), userId, email, energieKwh, session.getDebut().toString());
+        try {
+            rabbitTemplate.convertAndSend(RabbitConfig.EXCHANGE, RabbitConfig.KEY_SESSION, evenement);
+            log.info("Evenement publie : session {} terminee", enregistree.getId());
+        } catch (AmqpException e) {
+            // La session est deja terminee : une panne de RabbitMQ ne doit pas annuler la reponse
+            log.warn("RabbitMQ indisponible, evenement non publie pour la session {} : {}",
+                    enregistree.getId(), e.getMessage());
+        }
         return enregistree;
     }
 

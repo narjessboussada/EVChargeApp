@@ -9,10 +9,10 @@ public interface IServiceSession {
 
     SessionRecharge demarrer(int userId, DemarrerSessionRequest demande);
 
-    SessionRecharge terminer(int sessionId, int userId, double energieKwh);
+    // email : lu dans le JWT, il servira a notifier l'utilisateur
+    SessionRecharge terminer(int sessionId, int userId, String email, double energieKwh);
 
     List<SessionRecharge> mesSessions(int userId);
 
-    // Reserve a l'ADMIN
     List<SessionRecharge> toutes();
 }

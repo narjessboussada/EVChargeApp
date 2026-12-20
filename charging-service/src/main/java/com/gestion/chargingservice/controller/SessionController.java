@@ -31,12 +31,12 @@ public class SessionController {
     }
 
     // POST /api/sessions/1/terminer?energieKwh=25.5
-    // (plus tard, l'energie sera calculee par un simulateur de recharge)
     @PostMapping("/{id}/terminer")
     public SessionRecharge terminer(@AuthenticationPrincipal Jwt jwt,
                                     @PathVariable int id,
                                     @RequestParam double energieKwh) {
-        return serviceSession.terminer(id, JwtUtil.userId(jwt), energieKwh);
+        // jwt.getSubject() = l'email de l'utilisateur (claim "sub")
+        return serviceSession.terminer(id, JwtUtil.userId(jwt), jwt.getSubject(), energieKwh);
     }
 
     // GET /api/sessions/mes-sessions
