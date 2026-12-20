@@ -12,7 +12,8 @@
     <artifactId>billing-service</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>billing-service</name>
-    <description>Tarifs et factures</description>    <properties>
+    <description>Tarifs et factures</description>
+    <properties>
         <java.version>17</java.version>
         <spring-cloud.version>2026.0.0</spring-cloud.version>
     </properties>
@@ -20,6 +21,14 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.amqp</groupId>
+            <artifactId>spring-rabbit</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
